@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#151c26">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Demir Cephe</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <div id="hud">
+    <div class="hp mine"><span>ÜSSÜN</span><div class="bar"><i id="hpMine"></i></div></div>
+    <div id="money"><b id="moneyVal">0</b><small id="incomeVal">+0/sn</small></div>
+    <div class="hp foe"><div class="bar"><i id="hpFoe"></i></div><span>DÜŞMAN</span></div>
+    <button id="btnSpeed" class="hbtn">x1</button>
+    <button id="btnPause" class="hbtn">II</button>
+  </div>
+  <canvas id="mini"></canvas>
+  <div id="stage"><canvas id="cv"></canvas><div id="toast"></div></div>
+  <div id="dock">
+    <button id="btnMode" class="mode"><span class="ic">⚙</span><span>Geliştir</span></button>
+    <div id="cards"></div>
+  </div>
+
+  <!-- Screens -->
+  <div id="scrMenu" class="screen show">
+    <div class="panel title">
+      <h1>DEMİR<br><em>CEPHE</em></h1>
+      <p class="sub">Yandan görünümlü savaş stratejisi</p>
+      <button class="big" data-go="levels">OYNA</button>
+      <button class="big ghost" data-go="help">NASIL OYNANIR?</button>
+      <p class="tiny">Telefonda yatay tutman daha rahat olur.</p>
+    </div>
+  </div>
+
+  <div id="scrLevels" class="screen">
+    <div class="panel">
+      <h2>Cephe Seç</h2>
+      <div id="levelGrid"></div>
+      <button class="big ghost" data-go="menu">Geri</button>
+    </div>
+  </div>
+
+  <div id="scrHelp" class="screen">
+    <div class="panel help">
+      <h2>Nasıl Oynanır?</h2>
+      <ul>
+        <li><b>Para</b> zamanla birikir. Alttaki kartlara dokunarak asker ve araç gönder.</li>
+        <li>Birlikler kendi kendine ilerler ve önlerine çıkan düşmanla savaşır.</li>
+        <li><b>Düşman üssünü yık</b>, kazan. Kendi üssün yıkılırsa kaybedersin.</li>
+        <li><b>Taş-kağıt-makas:</b> Roketçi tanka, tank piyadeye, uçaksavar helikoptere karşı güçlüdür. Obüs uzaktan vurur.</li>
+        <li><b>⚙ Geliştir</b> moduna geçip birliklerini (en fazla 3. seviye), gelirini ve üs kuleni güçlendir.</li>
+        <li><b>Hava saldırısı:</b> butona bas, sonra savaş alanında bir yere dokun.</li>
+        <li>Ekranı parmağınla kaydırarak savaş alanında gezin. Üstteki haritaya dokunarak da atlayabilirsin.</li>
+        <li>Düşman birliği öldürünce ödül parası alırsın.</li>
+      </ul>
+      <button class="big ghost" data-go="menu">Tamam</button>
+    </div>
+  </div>
+
+  <div id="scrPause" class="screen">
+    <div class="panel">
+      <h2>Duraklatıldı</h2>
+      <button class="big" id="btnResume">Devam Et</button>
+      <button class="big ghost" id="btnRestart">Yeniden Başla</button>
+      <button class="big ghost" id="btnSound">Ses: Açık</button>
+      <button class="big ghost" id="btnQuit">Cephelere Dön</button>
+    </div>
+  </div>
+
+  <div id="scrEnd" class="screen">
+    <div class="panel">
+      <h2 id="endTitle">Zafer!</h2>
+      <div id="endStars" class="stars"></div>
+      <p id="endText"></p>
+      <button class="big" id="btnNext">Sonraki Cephe</button>
+      <button class="big ghost" id="btnRetry">Tekrar Oyna</button>
+      <button class="big ghost" id="btnEndMenu">Cepheler</button>
+    </div>
+  </div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>
