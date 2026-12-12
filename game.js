@@ -40,7 +40,14 @@ const lvlMul = (l) => 1 + 0.28 * (l - 1);
 const upCost = (k, l) => Math.round(UNITS[k].cost * 2.2 * l / 10) * 10;
 const incomeCost = (l) => 150 + 130 * l;
 const turretCost = (l) => 200 + 160 * l;
-const STRIKE_CD = 40;
+// Özel güçler (from = açıldığı cephe indeksi)
+const ABIL = {
+  reinf:  { name: 'Takviye',     ic: '📯', cd: 55,  from: 1, target: false },
+  strike: { name: 'Bombardıman', ic: '✈',  cd: 40,  from: 2, target: true },
+  shield: { name: 'Kalkan',      ic: '🛡', cd: 50,  from: 2, target: false, dur: 8 },
+  nuke:   { name: 'Nükleer',     ic: '☢',  cd: 150, from: 3, target: true },
+};
+const ABIL_ORDER = ['reinf', 'strike', 'shield', 'nuke'];
 
 const THEMES = [
   { sky: ['#6fb3ea', '#cfe8f7'], hills: ['#7fa36a', '#5f8550'], ground: '#6b5a3c', top: '#7e9a4e', name: 'yeşil' },
@@ -74,43 +81,182 @@ const lerp = (a, b, t) => a + (b - a) * t;
 
 // ---------- Kayıt ----------
 const SAVE_KEY = 'demircephe_v1';
-let save = { unlocked: 1, stars: [], sound: true };
+let save = { unlocked: 1, stars: [], sound: true, music: true };
 try { Object.assign(save, JSON.parse(localStorage.getItem(SAVE_KEY)) || {}); } catch (e) {}
 const persist = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {} };
 
-// ---------- Ses (WebAudio, çok basit) ----------
-let actx = null;
+// ---------- Ses (WebAudio ile üretilen efektler + müzik) ----------
+let actx = null, sfxBus = null, musBus = null;
+function audio() {
+  if (!actx) {
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    const comp = actx.createDynamicsCompressor();
+    comp.connect(actx.destination);
+    sfxBus = actx.createGain(); sfxBus.gain.value = 0.9; sfxBus.connect(comp);
+    musBus = actx.createGain(); musBus.gain.value = 0.0; musBus.connect(comp);
+  }
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+let noiseBuf = null;
+function noise() {
+  if (!noiseBuf) {
+    const len = actx.sampleRate * 2;
+    noiseBuf = actx.createBuffer(1, len, actx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const s = actx.createBufferSource(); s.buffer = noiseBuf; return s;
+}
+// gürültü patlaması: filtre + zarf
+function nburst(t, dur, vol, freq, out, q = 0.7, type = 'lowpass', fEnd) {
+  const n = noise(), f = actx.createBiquadFilter(), g = actx.createGain();
+  f.type = type; f.frequency.setValueAtTime(freq, t); f.Q.value = q;
+  if (fEnd) f.frequency.exponentialRampToValueAtTime(fEnd, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  n.connect(f); f.connect(g); g.connect(out);
+  n.start(t, Math.random() * 1.5); n.stop(t + dur + 0.02);
+}
+// ton: frekans kayan osilatör
+function tone(t, dur, vol, f0, f1, out, type = 'sine', attack = 0.005) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t);
+  if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.02);
+}
 const sndT = {};
+const SFX_GAP = { shot: 55, flak: 70, rocket: 110, boom: 80, big: 140, click: 0, horn: 0, shield: 0, siren: 0, nuke: 0, win: 0, lose: 0 };
 function sfx(type) {
   if (!save.sound) return;
   const now = performance.now();
-  const gap = { shot: 60, boom: 90, rocket: 120, big: 150, flak: 80, click: 0 }[type] || 60;
-  if (sndT[type] && now - sndT[type] < gap) return;
+  if (sndT[type] && now - sndT[type] < (SFX_GAP[type] || 60)) return;
   sndT[type] = now;
   try {
-    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
-    const t = actx.currentTime;
-    const g = actx.createGain();
-    g.connect(actx.destination);
-    if (type === 'click') {
-      const o = actx.createOscillator(); o.type = 'square'; o.frequency.setValueAtTime(660, t);
-      o.frequency.exponentialRampToValueAtTime(990, t + 0.06);
-      g.gain.setValueAtTime(0.05, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
-      o.connect(g); o.start(t); o.stop(t + 0.09); return;
+    audio();
+    const t = actx.currentTime, o = sfxBus;
+    switch (type) {
+      case 'click': tone(t, 0.07, 0.08, 700, 1100, o, 'square'); break;
+      case 'shot':
+        nburst(t, 0.07, 0.10, 2600 + Math.random() * 900, o, 1.2, 'bandpass');
+        tone(t, 0.05, 0.05, 300, 90, o, 'square');
+        break;
+      case 'flak':
+        nburst(t, 0.09, 0.09, 1600, o, 1, 'bandpass');
+        tone(t, 0.06, 0.06, 180, 60, o, 'triangle');
+        break;
+      case 'rocket':
+        nburst(t, 0.45, 0.10, 900, o, 2, 'bandpass', 3500);
+        tone(t, 0.3, 0.04, 220, 520, o, 'sawtooth', 0.02);
+        break;
+      case 'boom':
+        nburst(t, 0.45, 0.28, 900, o, 0.8, 'lowpass', 120);
+        tone(t, 0.35, 0.35, 120, 38, o, 'sine');
+        break;
+      case 'big':
+        nburst(t, 0.9, 0.38, 700, o, 0.8, 'lowpass', 70);
+        tone(t, 0.7, 0.5, 90, 28, o, 'sine');
+        nburst(t + 0.05, 0.4, 0.12, 3000, o, 0.6, 'highpass');
+        break;
+      case 'nuke':
+        nburst(t, 3.2, 0.7, 1200, o, 0.7, 'lowpass', 40);
+        tone(t, 2.8, 0.8, 70, 22, o, 'sine', 0.02);
+        tone(t, 1.5, 0.3, 140, 35, o, 'triangle', 0.01);
+        nburst(t, 0.6, 0.3, 5000, o, 0.5, 'highpass');
+        break;
+      case 'siren':
+        for (let i = 0; i < 3; i++) { tone(t + i * 0.5, 0.25, 0.08, 520, 880, o, 'sawtooth', 0.05); tone(t + i * 0.5 + 0.25, 0.25, 0.08, 880, 520, o, 'sawtooth', 0.02); }
+        break;
+      case 'shield':
+        tone(t, 0.6, 0.12, 300, 1200, o, 'sine', 0.02);
+        tone(t + 0.05, 0.6, 0.06, 450, 1800, o, 'triangle', 0.02);
+        break;
+      case 'horn': // borazan
+        [[523, 0, 0.14], [659, 0.15, 0.14], [784, 0.3, 0.14], [1047, 0.45, 0.5]].forEach(([f, d, l]) => {
+          tone(t + d, l, 0.11, f, f, o, 'square', 0.02); tone(t + d, l, 0.06, f * 1.005, f * 1.005, o, 'sawtooth', 0.02);
+        });
+        break;
+      case 'win':
+        [[523, 0], [659, 0.18], [784, 0.36], [1047, 0.54], [784, 0.8], [1047, 0.98]].forEach(([f, d], i) => tone(t + d, i === 5 ? 0.9 : 0.2, 0.12, f, f, o, 'square', 0.01));
+        break;
+      case 'lose':
+        [[392, 0], [370, 0.35], [349, 0.7], [262, 1.05]].forEach(([f, d], i) => tone(t + d, i === 3 ? 1.2 : 0.33, 0.1, f, f, o, 'triangle', 0.02));
+        break;
     }
-    const dur = { shot: 0.06, flak: 0.07, rocket: 0.25, boom: 0.35, big: 0.6 }[type];
-    const vol = { shot: 0.04, flak: 0.035, rocket: 0.06, boom: 0.12, big: 0.2 }[type];
-    const len = Math.floor(actx.sampleRate * dur);
-    const buf = actx.createBuffer(1, len, actx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, type === 'big' || type === 'boom' ? 2 : 4);
-    const src = actx.createBufferSource(); src.buffer = buf;
-    const f = actx.createBiquadFilter(); f.type = 'lowpass';
-    f.frequency.value = { shot: 3000, flak: 2200, rocket: 1400, boom: 700, big: 400 }[type];
-    g.gain.value = vol;
-    src.connect(f); f.connect(g); src.start(t);
   } catch (e) {}
 }
+
+// Savaş müziği: davul marşı + bas + bakır melodi (Re minör), 8 ölçü döngü
+const Music = {
+  on: false, next: 0, step: 0, timer: null, bpm: 116,
+  start() {
+    if (!save.music || this.on) return;
+    try { audio(); } catch (e) { return; }
+    this.on = true;
+    musBus.gain.cancelScheduledValues(actx.currentTime);
+    musBus.gain.setValueAtTime(musBus.gain.value, actx.currentTime);
+    musBus.gain.linearRampToValueAtTime(0.32, actx.currentTime + 1.5);
+    this.next = actx.currentTime + 0.1; this.step = 0;
+    this.timer = setInterval(() => this.sched(), 40);
+  },
+  stop() {
+    if (!this.on) return;
+    this.on = false; clearInterval(this.timer);
+    const t = actx.currentTime;
+    musBus.gain.cancelScheduledValues(t); musBus.gain.setValueAtTime(musBus.gain.value, t); musBus.gain.linearRampToValueAtTime(0, t + 0.6);
+  },
+  sched() {
+    const sp = 60 / this.bpm / 4;
+    while (this.next < actx.currentTime + 0.15) {
+      if (!paused) this.play(this.step, this.next, sp);
+      this.next += sp;
+      if (!paused) this.step = (this.step + 1) % 128;
+    }
+  },
+  ROOTS: [38, 38, 34, 34, 31, 31, 33, 33],
+  MEL: [
+    [[0, 62, 4], [4, 65, 2], [6, 64, 2], [8, 62, 4], [12, 69, 4]],
+    [[0, 67, 3], [3, 65, 1], [4, 64, 4], [8, 62, 8]],
+    [[0, 70, 4], [4, 69, 2], [6, 67, 2], [8, 65, 4], [12, 62, 4]],
+    [[0, 65, 6], [6, 67, 2], [8, 69, 8]],
+    [[0, 67, 4], [4, 70, 2], [6, 69, 2], [8, 67, 4], [12, 65, 4]],
+    [[0, 62, 4], [4, 65, 4], [8, 67, 8]],
+    [[0, 69, 4], [4, 73, 4], [8, 76, 4], [12, 73, 4]],
+    [[0, 74, 12], [12, 69, 4]],
+  ],
+  play(i, t, sp) {
+    const bar = i >> 4, s = i & 15, o = musBus;
+    const hz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+    // davul
+    if (s === 0 || s === 8 || (s === 10 && bar % 2)) tone(t, 0.25, 0.55, 110, 40, o, 'sine');
+    if (s === 4 || s === 12) { nburst(t, 0.16, 0.22, 1800, o, 0.8, 'bandpass'); tone(t, 0.08, 0.12, 220, 160, o, 'triangle'); }
+    if (bar % 4 === 3 && s >= 13) nburst(t, 0.07, 0.14, 2000, o, 0.8, 'bandpass');
+    if (s % 2 === 0) nburst(t, 0.03, 0.035, 8000, o, 0.5, 'highpass');
+    // bas
+    if (s % 2 === 0) {
+      const m = this.ROOTS[bar] + (s % 8 === 6 ? 7 : s % 4 === 2 ? 12 : 0);
+      const os = actx.createOscillator(), f = actx.createBiquadFilter(), g = actx.createGain();
+      os.type = 'sawtooth'; os.frequency.value = hz(m);
+      f.type = 'lowpass'; f.frequency.setValueAtTime(700, t); f.frequency.exponentialRampToValueAtTime(160, t + sp * 1.8);
+      g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + sp * 1.9);
+      os.connect(f); f.connect(g); g.connect(o); os.start(t); os.stop(t + sp * 2);
+    }
+    // bakır melodi (ikinci turda bir oktav yukarı ikinci ses)
+    for (const [st, m, len] of this.MEL[bar]) {
+      if (st !== s) continue;
+      const d = sp * len * 0.95;
+      for (const det of [0, 6]) {
+        const os = actx.createOscillator(), f = actx.createBiquadFilter(), g = actx.createGain();
+        os.type = 'sawtooth'; os.frequency.value = hz(m); os.detune.value = det;
+        f.type = 'lowpass'; f.frequency.setValueAtTime(600, t); f.frequency.linearRampToValueAtTime(2200, t + 0.06); f.frequency.linearRampToValueAtTime(1200, t + d);
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.06, t + 0.04);
+        g.gain.setValueAtTime(0.05, t + d * 0.7); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+        os.connect(f); f.connect(g); g.connect(o); os.start(t); os.stop(t + d + 0.02);
+      }
+    }
+  },
+};
 
 // ---------- Çizim: birlikler ----------
 // Yerel koordinat: orijin ayak/merkez, sağa bakıyor.
@@ -229,7 +375,7 @@ let G = null;          // aktif savaş
 let paused = true;
 let speed = 1;
 let upgradeMode = false;
-let strikeArmed = false;
+let armed = null;   // 'strike' | 'nuke' | null
 
 function newSide(i, lvl) {
   const L = LEVELS[lvl];
@@ -241,7 +387,8 @@ function newSide(i, lvl) {
     money: i === 0 ? 150 : 150 + L.aiStart,
     incomeLvl: 1, lv, cd,
     base: { hp: 1700 * hpMul, max: 1700 * hpMul, turret: 1, fireT: 0, aim: 0, flash: 0 },
-    strikeT: i === 0 ? 8 : 25,
+    ab: i === 0 ? { reinf: 15, strike: 10, shield: 20, nuke: 60 } : { reinf: 45, strike: 30, shield: 40, nuke: 110 },
+    shieldT: 0,
     kills: 0,
   };
 }
@@ -251,32 +398,35 @@ function startLevel(lvl) {
   G = {
     lvl, theme: THEMES[LEVELS[lvl].theme], t: 0,
     sides: [newSide(0, lvl), newSide(1, lvl)],
-    units: [], proj: [], parts: [], decals: [], planes: [],
+    units: [], proj: [], parts: [], decals: [], planes: [], nukes: [], flash: 0,
     cam: 0, shake: 0, over: false, aiT: 0, aiNext: null, aiIncT: 0,
     clouds: Array.from({ length: 7 }, () => ({ x: rnd(0, WORLD_W), y: rnd(20, 120), s: rnd(0.6, 1.4), v: rnd(4, 10) })),
     hillSeed: Array.from({ length: 2 }, () => Array.from({ length: 30 }, () => rnd(0, 1))),
   };
-  upgradeMode = false; strikeArmed = false; speed = 1;
+  upgradeMode = false; armed = null; speed = 1;
   $('btnSpeed').textContent = 'x1';
   $('btnMode').classList.remove('on');
   buildCards();
   showScreen(null);
   paused = false;
   toast(LEVELS[lvl].tip, 4000);
+  Music.start();
 }
 
 // ---------- Birlik oluşturma ----------
-function spawn(sideI, key) {
+function spawn(sideI, key, free) {
   const s = G.sides[sideI]; const d = UNITS[key];
   const mine = G.units.filter((u) => u.side === sideI).length;
   if (mine >= MAX_UNITS) { if (sideI === 0) toast('Birlik sınırı dolu!'); return false; }
-  if (s.money < d.cost || s.cd[key] > 0) return false;
-  s.money -= d.cost; s.cd[key] = d.cd;
+  if (!free) {
+    if (s.money < d.cost || s.cd[key] > 0) return false;
+    s.money -= d.cost; s.cd[key] = d.cd;
+  }
   const m = lvlMul(s.lv[key]);
   const air = d.cls === 'air';
   G.units.push({
     side: sideI, key, d, lvl: s.lv[key],
-    x: BASE_X[sideI] + s.dir * (BASE_HALF + 6),
+    x: BASE_X[sideI] + s.dir * (BASE_HALF + 6 + (free ? rnd(0, 40) : 0)),
     y: air ? AIR_Y + rnd(-18, 18) : GROUND + rnd(-2, 12),
     hp: d.hp * m, max: d.hp * m, dmg: d.dmg * m,
     fireT: rnd(0.2, 0.6), flash: 0, moving: true, aim: 0.8, bob: rnd(0, 6), dead: false, hitT: 0,
@@ -308,11 +458,13 @@ function findTarget(u) {
 // ---------- Hasar ----------
 function damage(target, amount, attackerSide, cls) {
   if (target.base != null) {
-    const b = G.sides[target.base].base;
-    b.hp = Math.max(0, b.hp - amount);
+    const bs = G.sides[target.base];
+    if (bs.shieldT > 0) amount *= 0.5;
+    bs.base.hp = Math.max(0, bs.base.hp - amount);
     return;
   }
   if (target.dead) return;
+  if (G.sides[target.side].shieldT > 0) amount *= 0.3;
   target.hp -= amount;
   target.hitT = 0.12;
   if (target.hp <= 0) kill(target, attackerSide);
@@ -397,7 +549,8 @@ function update(dt) {
   for (const s of G.sides) {
     s.money += income(s) * dt;
     for (const k in s.cd) s.cd[k] = Math.max(0, s.cd[k] - dt);
-    s.strikeT = Math.max(0, s.strikeT - dt);
+    for (const k in s.ab) s.ab[k] = Math.max(0, s.ab[k] - dt);
+    s.shieldT = Math.max(0, s.shieldT - dt);
     updateBase(s, dt);
   }
   // birlikler
@@ -474,6 +627,9 @@ function update(dt) {
   }
   for (const p of G.proj) if (p.type === 'bomb') { p.x = p.sx + p.vx * p.t; }
   G.planes = G.planes.filter((p) => !p.done);
+  for (const n of G.nukes) { n.t += dt; if (n.t >= n.dur && !n.done) detonate(n); }
+  G.nukes = G.nukes.filter((n) => !n.done);
+  G.flash = Math.max(0, G.flash - dt * 1.2);
 
   // parçacıklar
   for (const p of G.parts) {
@@ -579,9 +735,18 @@ function ai(dt) {
     s.money -= turretCost(s.base.turret); s.base.turret++;
   }
   // hava saldırısı
-  if (L.aiStrike && s.strikeT <= 0) {
+  if (L.aiStrike && s.ab.strike <= 0) {
     const tgt = densest(0);
     if (tgt.n >= 4) { callStrike(1, tgt.x); }
+  }
+  if (G.lvl >= 3 && s.ab.reinf <= 0 && G.units.some((u) => u.side === 0 && u.x > BASE_X[1] - 500)) callReinf(1);
+  if (L.aiStrike && s.ab.shield <= 0) {
+    const mine = G.units.filter((u) => u.side === 1 && u.x < BASE_X[1] - 200).length;
+    if (mine >= 6 || s.base.hp < s.base.max * 0.4) callShield(1);
+  }
+  if (G.lvl === LEVELS.length - 1 && s.ab.nuke <= 0) {
+    const tgt = densest(0);
+    if (tgt.n >= 9) callNuke(1, tgt.x);
   }
   if (!G.aiNext) G.aiNext = aiPick(s);
   // savunma: üssüne yakın düşman varsa ucuz birlik
@@ -604,11 +769,54 @@ function densest(side) {
 
 function callStrike(sideI, x) {
   const s = G.sides[sideI];
-  s.strikeT = STRIKE_CD;
+  s.ab.strike = ABIL.strike.cd;
   const v = s.dir * 380;
   G.planes.push({ side: sideI, x: sideI === 0 ? -120 : WORLD_W + 120, y: 50, v, tx: x, bombs: 6, bt: 0, dropping: false });
   sfx('rocket');
   if (sideI === 1) toast('Düşman hava saldırısı!', 1800);
+}
+function callReinf(sideI) {
+  const s = G.sides[sideI];
+  s.ab.reinf = ABIL.reinf.cd;
+  const L = LEVELS[G.lvl];
+  const pack = ['inf', 'inf', 'inf', 'rocket', 'rocket'];
+  if (L.units.includes('tank')) pack.push('tank');
+  if (L.units.includes('heli') && G.lvl >= 4) pack.push('heli');
+  pack.forEach((k, i) => setTimeout(() => G && !G.over && spawn(sideI, k, true), i * 180));
+  sfx('horn');
+  toast(sideI === 0 ? 'Takviye birlikler geldi!' : 'Düşmana takviye geldi!', 1600);
+}
+function callShield(sideI) {
+  const s = G.sides[sideI];
+  s.ab.shield = ABIL.shield.cd;
+  s.shieldT = ABIL.shield.dur;
+  sfx('shield');
+  toast(sideI === 0 ? 'Kalkan aktif! 8 sn az hasar' : 'Düşman kalkan açtı!', 1600);
+}
+function callNuke(sideI, x) {
+  const s = G.sides[sideI];
+  s.ab.nuke = ABIL.nuke.cd;
+  G.nukes.push({ side: sideI, x, t: 0, dur: 2.2, done: false });
+  sfx('siren');
+  toast(sideI === 0 ? 'Nükleer füze yolda!' : '⚠ Düşman nükleer füze attı!', 2000);
+}
+function detonate(n) {
+  n.done = true;
+  const R = 170;
+  for (const t of G.units) {
+    if (t.side === n.side || t.dead) continue;
+    const dd = Math.abs(t.x - n.x);
+    if (dd > R) continue;
+    damage(t, 900 * (t.d.cls === 'air' ? 0.6 : 1) * (1 - 0.4 * dd / R), n.side);
+  }
+  const eb = 1 - n.side;
+  if (Math.abs(BASE_X[eb] - n.x) < BASE_HALF + R) damage({ base: eb }, G.sides[eb].base.max * 0.18, n.side);
+  explode(n.x, GROUND - 10, 3.2);
+  for (let i = 0; i < 40; i++) G.parts.push({ type: 'fire', x: n.x + rnd(-20, 20), y: GROUND - rnd(0, 140), vx: rnd(-40, 40), vy: rnd(-90, -20), life: rnd(0.8, 1.6), max: 1.6, r: rnd(8, 18) });
+  for (let i = 0; i < 40; i++) G.parts.push({ type: 'smoke', x: n.x + rnd(-60, 60), y: GROUND - rnd(60, 170), vx: rnd(-25, 25), vy: rnd(-30, -5), life: rnd(2, 3.5), max: 3.5, r: rnd(14, 26) });
+  for (let i = 0; i < 4; i++) G.decals.push({ x: n.x + rnd(-80, 80), w: rnd(30, 50), a: 1 });
+  G.flash = 1; G.shake = 18;
+  sfx('nuke');
 }
 
 // ---------- Çizim ----------
@@ -703,6 +911,12 @@ function render() {
     if (u.hitT > 0) ctx.filter = 'brightness(1.8)';
     drawUnitShape(ctx, u.key, col, G.t + u.bob, u);
     ctx.restore();
+    if (s.shieldT > 0) {
+      const r = u.d.cls === 'inf' ? 16 : 26, cy = u.d.cls === 'air' ? u.y + bob : u.y - (u.d.cls === 'inf' ? 13 : 12);
+      ctx.fillStyle = u.side === 0 ? 'rgba(120,200,255,.18)' : 'rgba(255,140,120,.18)';
+      ctx.strokeStyle = u.side === 0 ? 'rgba(150,220,255,.7)' : 'rgba(255,170,150,.7)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.ellipse(u.x, cy, r, r * 0.8, 0, 0, 7); ctx.fill(); ctx.stroke();
+    }
     // can barı + seviye
     const top = u.y + bob - (u.d.cls === 'air' ? 22 : u.d.cls === 'inf' ? 34 : 36);
     if (u.hp < u.max) {
@@ -768,15 +982,31 @@ function render() {
     }
   }
   // hava saldırısı hedef rehberi
-  if (strikeArmed) {
-    ctx.fillStyle = 'rgba(255,211,77,.15)'; ctx.fillRect(G.cam, -OFFY / SC, VW / SC, WORLD_H + OFFY / SC);
+  // nükleer füzeler
+  for (const n of G.nukes) {
+    const k = n.t / n.dur;
+    const pulse = 0.5 + 0.5 * Math.sin(n.t * 14);
+    ctx.strokeStyle = `rgba(255,60,40,${0.4 + 0.5 * pulse})`; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(n.x, GROUND + 2, 170, 10, 0, 0, 7); ctx.stroke();
+    const y = lerp(-OFFY / SC - 40, GROUND - 6, k * k);
+    ctx.save(); ctx.translate(n.x, y);
+    ctx.fillStyle = '#ddd'; ctx.fillRect(-4, -26, 8, 26);
+    ctx.fillStyle = '#c33'; ctx.beginPath(); ctx.moveTo(-4, 0); ctx.lineTo(0, 8); ctx.lineTo(4, 0); ctx.fill();
+    ctx.fillStyle = '#ffd34d'; ctx.beginPath(); ctx.arc(0, -13, 3, 0, 7); ctx.fill();
+    ctx.fillStyle = '#888'; ctx.fillRect(-7, -28, 14, 4);
+    ctx.fillStyle = 'rgba(255,170,60,.8)'; ctx.beginPath(); ctx.arc(0, -32, 4 + Math.random() * 3, 0, 7); ctx.fill();
+    ctx.restore();
+  }
+  if (armed) {
+    ctx.fillStyle = armed === 'nuke' ? 'rgba(255,60,40,.14)' : 'rgba(255,211,77,.15)'; ctx.fillRect(G.cam, -OFFY / SC, VW / SC, WORLD_H + OFFY / SC);
   }
   ctx.restore();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  if (strikeArmed) {
+  if (G.flash > 0) { ctx.fillStyle = `rgba(255,250,235,${Math.min(1, G.flash)})`; ctx.fillRect(0, 0, VW, VH); }
+  if (armed) {
     ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, VH / 2 - 18, VW, 36);
-    ctx.fillStyle = '#ffd34d'; ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('Bombalanacak yere dokun', VW / 2, VH / 2);
+    ctx.fillStyle = armed === 'nuke' ? '#ff7a5a' : '#ffd34d'; ctx.font = 'bold 16px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(armed === 'nuke' ? 'Nükleer füze için hedefe dokun' : 'Bombalanacak yere dokun', VW / 2, VH / 2);
   }
   renderMini();
 }
@@ -816,6 +1046,11 @@ function drawBase(i) {
   if (dmg > 0.3) { ctx.fillStyle = 'rgba(20,20,20,.5)'; ctx.beginPath(); ctx.arc(-20, -30, 10 * dmg + 4, 0, 7); ctx.fill(); }
   if (dmg > 0.6) { ctx.fillStyle = 'rgba(20,20,20,.5)'; ctx.beginPath(); ctx.arc(0, -15, 12 * dmg, 0, 7); ctx.fill(); }
   ctx.restore();
+  if (s.shieldT > 0) {
+    ctx.fillStyle = i === 0 ? 'rgba(120,200,255,.15)' : 'rgba(255,140,120,.15)';
+    ctx.strokeStyle = i === 0 ? 'rgba(150,220,255,.8)' : 'rgba(255,170,150,.8)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(x, GROUND, 70, 125, 0, Math.PI, 0); ctx.fill(); ctx.stroke();
+  }
   if (dmg > 0.4 && Math.random() < dmg * 0.3) G.parts.push({ type: 'smoke', x: x + rnd(-30, 20), y: GROUND - rnd(30, 60), vx: rnd(-5, 5), vy: -25, life: 1.2, max: 1.2, r: 6 });
   if (dmg > 0.7 && Math.random() < 0.2) G.parts.push({ type: 'fire', x: x + rnd(-30, 20), y: GROUND - rnd(20, 50), vx: 0, vy: -30, life: 0.4, max: 0.7, r: 4 });
 }
@@ -873,9 +1108,13 @@ cv.addEventListener('pointerup', (e) => {
   if (!drag.moved) {
     const r = cv.getBoundingClientRect();
     const wx = G.cam + (e.clientX - r.left) / SC;
-    if (strikeArmed && !paused && !G.over) {
-      if (G.sides[0].strikeT <= 0) callStrike(0, clamp(wx, 150, WORLD_W - 60));
-      strikeArmed = false; refreshCards(true);
+    if (armed && !paused && !G.over) {
+      const s0 = G.sides[0];
+      if (s0.ab[armed] <= 0) {
+        if (armed === 'strike') callStrike(0, clamp(wx, 150, WORLD_W - 60));
+        else callNuke(0, clamp(wx, 300, WORLD_W - 40));
+      }
+      armed = null; refreshCards(true);
     }
   } else {
     camVel = -drag.vx * 1000 / SC;
@@ -932,8 +1171,8 @@ function buildCards() {
     box.appendChild(el); cardEls[k] = el;
   }
   const extra = [];
-  if (L.strike) extra.push(['strike', '✈', 'Bombardıman']);
-  extra.push(['income', '💰', 'Gelir'], ['turret', '🛡', 'Üs Kulesi']);
+  for (const k of ABIL_ORDER) if (G.lvl >= ABIL[k].from) extra.push([k, ABIL[k].ic, ABIL[k].name]);
+  extra.push(['income', '💰', 'Gelir'], ['turret', '🏰', 'Üs Kulesi']);
   for (const [k, ic, nm] of extra) {
     const el = document.createElement('button');
     el.className = 'card';
@@ -946,9 +1185,12 @@ function buildCards() {
 function cardAction(k) {
   if (!G || paused || G.over) return;
   const s = G.sides[0];
-  if (k === 'strike') {
-    if (s.strikeT > 0) { toast(`Hava saldırısı ${Math.ceil(s.strikeT)} sn sonra hazır`); return; }
-    strikeArmed = !strikeArmed; sfx('click'); refreshCards(true); return;
+  if (ABIL[k]) {
+    if (s.ab[k] > 0) { toast(`${ABIL[k].name} ${Math.ceil(s.ab[k])} sn sonra hazır`); return; }
+    if (ABIL[k].target) { armed = armed === k ? null : k; sfx('click'); refreshCards(true); return; }
+    if (k === 'reinf') callReinf(0);
+    if (k === 'shield') callShield(0);
+    refreshCards(true); return;
   }
   if (k === 'income') {
     const c = incomeCost(s.incomeLvl);
@@ -985,10 +1227,10 @@ function refreshCards(force) {
   for (const k in cardEls) {
     const el = cardEls[k];
     let price = '', lv = '', cdFrac = 0, poor = false, max = false;
-    if (k === 'strike') {
-      price = s.strikeT > 0 ? `${Math.ceil(s.strikeT)} sn` : 'HAZIR';
-      cdFrac = s.strikeT / STRIKE_CD;
-      el.classList.toggle('armed', strikeArmed);
+    if (ABIL[k]) {
+      price = s.ab[k] > 0 ? `${Math.ceil(s.ab[k])} sn` : 'HAZIR';
+      cdFrac = s.ab[k] / ABIL[k].cd;
+      el.classList.toggle('armed', armed === k || (k === 'shield' && s.shieldT > 0));
     } else if (k === 'income') {
       max = s.incomeLvl >= 6; const c = incomeCost(s.incomeLvl);
       price = max ? 'MAKS' : `$${c}`; poor = !max && s.money < c; lv = `Sv${s.incomeLvl}`;
@@ -1057,6 +1299,8 @@ function buildLevels() {
 function endLevel(win) {
   if (!G) return;
   paused = true;
+  Music.stop();
+  sfx(win ? 'win' : 'lose');
   const p = G.sides[0];
   const frac = p.base.hp / p.base.max;
   const stars = win ? (frac > 0.66 ? 3 : frac > 0.33 ? 2 : 1) : 0;
@@ -1078,19 +1322,29 @@ function endLevel(win) {
 $('btnPause').addEventListener('click', () => { if (!G || G.over) return; paused = true; showScreen('pause'); });
 $('btnResume').addEventListener('click', () => { paused = false; showScreen(null); });
 $('btnRestart').addEventListener('click', () => startLevel(G.lvl));
-$('btnQuit').addEventListener('click', () => { paused = true; showScreen('levels'); });
+$('btnQuit').addEventListener('click', () => { paused = true; Music.stop(); showScreen('levels'); });
 $('btnRetry').addEventListener('click', () => startLevel(G.lvl));
 $('btnNext').addEventListener('click', () => startLevel(G.lvl + 1));
 $('btnEndMenu').addEventListener('click', () => showScreen('levels'));
 $('btnSpeed').addEventListener('click', () => { speed = speed === 1 ? 2 : 1; $('btnSpeed').textContent = `x${speed}`; });
 $('btnMode').addEventListener('click', () => {
-  upgradeMode = !upgradeMode; strikeArmed = false;
+  upgradeMode = !upgradeMode; armed = null;
   $('btnMode').classList.toggle('on', upgradeMode);
   sfx('click');
   if (upgradeMode) toast('Geliştirme modu: birlik kartına dokun');
   refreshCards(true);
 });
-const soundLabel = () => { $('btnSound').textContent = `Ses: ${save.sound ? 'Açık' : 'Kapalı'}`; };
+const soundLabel = () => {
+  $('btnSound').textContent = `Ses efektleri: ${save.sound ? 'Açık' : 'Kapalı'}`;
+  $('btnMusic').textContent = `Müzik: ${save.music ? 'Açık' : 'Kapalı'}`;
+  $('btnMute').textContent = save.music || save.sound ? '♪' : '✕';
+};
+$('btnMusic').addEventListener('click', () => { save.music = !save.music; persist(); soundLabel(); if (save.music && G && !G.over) Music.start(); else Music.stop(); });
+$('btnMute').addEventListener('click', () => {
+  const on = !(save.music || save.sound);
+  save.music = on; save.sound = on; persist(); soundLabel();
+  if (on && G && !G.over) Music.start(); else Music.stop();
+});
 $('btnSound').addEventListener('click', () => { save.sound = !save.sound; persist(); soundLabel(); });
 soundLabel();
 
